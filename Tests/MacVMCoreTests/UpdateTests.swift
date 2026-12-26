@@ -2,6 +2,19 @@ import XCTest
 import MacVMUpdate
 
 final class UpdateTests: XCTestCase {
+    @MainActor func testCurrentBuildDoesNotProbeAssets() async {
+        var count = 0
+        let checker = UpdateChecker(currentVersion: "1.2.3") { request in
+            count += 1
+            let tag = URL(string: "https://github.com/burakereno/macvm/releases/tag/v1.2.3")!
+            return (Data(), HTTPURLResponse(url: tag, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        await checker.check(manual: true)
+        XCTAssertEqual(count, 1)
+        XCTAssertNil(checker.release)
+        XCTAssertTrue(checker.checkedSuccessfully)
+    }
+
     func testNumericVersionsAndInvalidTags() throws {
         XCTAssertGreaterThan(try SemanticVersion("1.10.0"), try SemanticVersion("1.9.9"))
         for value in ["1.2", "01.2.3", "1.2.3-beta", "1.2.٣", "../1.2.3"] { XCTAssertThrowsError(try SemanticVersion(value)) }

@@ -30,9 +30,14 @@ public final class UpdateInstaller {
             let expected = try UpdateContract.assetURL(tag: release.tag)
             guard expected == release.downloadURL else { throw UpdateError.invalidManifest }
             try release.manifest.validate(tag: release.tag)
+            guard !UpdateNetwork.throttled,
+                  let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  try SemanticVersion(release.manifest.version) > SemanticVersion(installed)
+            else { throw UpdateError.invalidInstaller }
             var request = URLRequest(url: expected); request.timeoutInterval = 120
-            let (download, response) = try await URLSession.shared.download(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw UpdateError.badResponse }
+            let (download, response) = try await UpdateNetwork.session.download(for: request)
+            UpdateNetwork.observe(response)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw UpdateError.badResponse }
             try UpdateContract.validateResponseURL(http.url)
             let dmg = root.appendingPathComponent(UpdateContract.assetName)
             try FileManager.default.moveItem(at: download, to: dmg)

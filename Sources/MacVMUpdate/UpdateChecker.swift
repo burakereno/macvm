@@ -11,11 +11,21 @@ public final class UpdateChecker {
     public let currentVersion: String
     private let fetch: (URLRequest) async throws -> (Data, URLResponse)
 
-    public init(currentVersion: String, fetch: @escaping (URLRequest) async throws -> (Data, URLResponse) = { request in
-        try await URLSession.shared.data(for: request)
-    }) { self.currentVersion = currentVersion; self.fetch = fetch }
+    public init(currentVersion: String, fetch: ((URLRequest) async throws -> (Data, URLResponse))? = nil) {
+        self.currentVersion = currentVersion
+        self.fetch = fetch ?? { try await UpdateNetwork.data($0, limit: 65536) }
+    }
+
+    private let flight = UpdateFlight()
 
     public func check(manual: Bool) async {
+        if !manual && release != nil { return }
+        await flight.run(manual: manual) { [self] in
+            await performCheck(manual: manual)
+        }
+    }
+
+    private func performCheck(manual: Bool) async {
         guard !isChecking else { return }
         isChecking = true
         defer { isChecking = false }
@@ -26,6 +36,10 @@ public final class UpdateChecker {
             guard let final = latestResponse.url else { throw UpdateError.missingVersion }
             let tag = try UpdateContract.tag(from: final)
             let latest = try SemanticVersion(String(tag.dropFirst()))
+            guard latest > current else {
+                release = nil; checkedSuccessfully = true; lastCheck = Date(); lastError = nil
+                return
+            }
             let asset = try UpdateContract.assetURL(tag: tag)
             do { _ = try await response(asset, method: "HEAD") } catch { throw UpdateError.missingAsset }
             let (data, _) = try await response(UpdateContract.assetURL(tag: tag, manifest: true), method: "GET")
@@ -33,10 +47,10 @@ public final class UpdateChecker {
             let manifest: UpdateManifest
             do { manifest = try JSONDecoder().decode(UpdateManifest.self, from: data); try manifest.validate(tag: tag) }
             catch { throw UpdateError.invalidManifest }
-            release = latest > current ? UpdateRelease(tag: tag, downloadURL: asset, manifest: manifest) : nil
+            release = UpdateRelease(tag: tag, downloadURL: asset, manifest: manifest)
             checkedSuccessfully = true; lastCheck = Date(); lastError = nil
         } catch {
-            if manual { lastError = error.localizedDescription }
+            if flight.report { lastError = error.localizedDescription }
         }
     }
     private func response(_ url: URL, method: String) async throws -> (Data, HTTPURLResponse) {

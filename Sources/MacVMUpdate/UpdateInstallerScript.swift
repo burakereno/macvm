@@ -45,7 +45,7 @@ cleanup_and_rollback() {
         /bin/mv "$BACKUP_APP" "$TARGET"
         /usr/bin/open -n "$TARGET" || true
     fi
-    if [[ -n "$STAGING" && -d "$STAGING" ]]; then /bin/rm -r "$STAGING"; fi
+    if [[ -n "$STAGING" && -d "$STAGING" && ( "$launchConfirmation" == 1 || ! -d "$BACKUP_APP" ) ]]; then /bin/rm -r "$STAGING"; fi
     if [[ -d "$WORK" ]]; then /bin/rm -r "$WORK"; fi
     exit "$result"
 }
@@ -58,7 +58,7 @@ trap 'exit 130' INT TERM
 TARGET="$(cd "$TARGET" && /bin/pwd -P)"
 ! /usr/bin/pgrep -x MacVMRunner >/dev/null
 [[ "$(/usr/bin/shasum -a 256 "$DMG" | /usr/bin/awk '{print $1}')" == "$SHA256" ]]
-/usr/bin/codesign --verify --strict --verbose=2 "$DMG"
+/usr/bin/codesign --verify --strict -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"66K3EFBVB6\"" --verbose=2 "$DMG"
 [[ "$(/usr/bin/codesign -dv --verbose=4 "$DMG" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')" == "$TEAM_ID" ]]
 /usr/sbin/spctl --assess --type open --context context:primary-signature "$DMG"
 /bin/mkdir "$MOUNT"
@@ -69,7 +69,7 @@ STAGED_APP_SOURCE="$MOUNT/MacVM.app"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$STAGED_APP_SOURCE/Contents/Info.plist")" == "$BUNDLE_ID" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$STAGED_APP_SOURCE/Contents/Info.plist")" == "$VERSION" ]]
 [[ -x "$STAGED_APP_SOURCE/Contents/MacOS/MacVM" ]]
-REQUIREMENT="anchor apple generic and identifier \"$BUNDLE_ID\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+REQUIREMENT="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and identifier \"$BUNDLE_ID\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
 /usr/bin/codesign --verify --deep --strict --verbose=2 -R="$REQUIREMENT" "$STAGED_APP_SOURCE"
 SIGNATURE="$(/usr/bin/codesign -dv --verbose=4 "$STAGED_APP_SOURCE" 2>&1)"
 [[ "$SIGNATURE" == *"TeamIdentifier=$TEAM_ID"* && "$SIGNATURE" == *runtime* ]]
@@ -78,6 +78,8 @@ STAGING=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$TARGET")/.MacVM-update.XXXXXX
 /bin/chmod 700 "$STAGING"
 /usr/bin/ditto "$STAGED_APP_SOURCE" "$STAGING/MacVM.app"
 /usr/bin/codesign --verify --deep --strict -R="$REQUIREMENT" "$STAGING/MacVM.app"
+/usr/sbin/spctl --assess --type execute --verbose=4 "$STAGING/MacVM.app"
+[[ "$(/usr/bin/codesign -dv --verbose=4 "$STAGING/MacVM.app" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')" == "$TEAM_ID" ]]
 BACKUP_APP="$STAGING/previous.app"
 # The old app stays intact throughout download, assessment and staging.
 /usr/bin/touch "$WORK/ready"
@@ -95,13 +97,25 @@ done
 /bin/mv "$TARGET" "$BACKUP_APP"
 REPLACED=1
 /bin/mv "$STAGING/MacVM.app" "$TARGET"
-/usr/bin/open -n "$TARGET" --args --macvm-update-confirm "$WORK/started"
+nonce="${WORK##*/MacVM-update-}"
+/usr/bin/open -n "$TARGET" --args --macvm-update-confirm "$nonce"
+receipt="$WORK/started"
 for ((i=0; i<60; i++)); do
-    if [[ -f "$WORK/started" ]]; then break; fi
+    [[ -f "$receipt" ]] && break
     /bin/sleep 0.5
 done
-[[ -f "$WORK/started" ]] || exit 1
-# Confirmation is written after the new executable has initialized its library.
+[[ -f "$receipt" && ! -L "$receipt" ]] || exit 1
+{ read -r token; read -r version; IFS= read -r path; read -r pid; } < "$receipt"
+[[ "$token" == "$nonce" && "$version" == "$VERSION" && "$path" == "$TARGET" ]] || exit 1
+[[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$PARENT_PID" ]] || exit 1
+confirmedPID="$pid"
+startedAt=$(/bin/ps -ww -p "$pid" -o lstart=)
+[[ -n "$startedAt" ]] || exit 1
+for ((i=0; i<=10; i++)); do
+    [[ "$(/bin/ps -ww -p "$confirmedPID" -o lstart=)" == "$startedAt" ]] || exit 1
+    [[ "$(/bin/ps -ww -p "$pid" -o comm=)" == "$TARGET/Contents/MacOS/MacVM" ]] || exit 1
+    /bin/sleep 0.5
+done
 launchConfirmation=1
 
 """#

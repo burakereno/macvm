@@ -67,15 +67,27 @@ struct MacVMApp: App {
                 .frame(minWidth: 540, minHeight: 500).tint(.orange)
         }.defaultSize(width: 600, height: 720)
     }
+    // Older installers pass the receipt path. Only accept our own temporary directory.
+    private static func updateID(_ argument: String) -> UUID? {
+        if let id = UUID(uuidString: argument) { return id }
+        let marker = URL(fileURLWithPath: argument).standardizedFileURL
+        let directory = marker.deletingLastPathComponent()
+        let prefix = "MacVM-update-"
+        guard marker.lastPathComponent == "started", directory.lastPathComponent.hasPrefix(prefix),
+              directory.deletingLastPathComponent().resolvingSymlinksInPath().path ==
+              FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else { return nil }
+        return UUID(uuidString: String(directory.lastPathComponent.dropFirst(prefix.count)))
+    }
+
     private func confirmUpdateLaunch() {
         let args = CommandLine.arguments
-        if let index = args.firstIndex(of: "--macvm-update-confirm"), args.indices.contains(index + 1) {
-            let marker = URL(fileURLWithPath: args[index + 1]).standardizedFileURL
-            let directory = marker.deletingLastPathComponent()
-            guard marker.lastPathComponent == "started", directory.lastPathComponent.hasPrefix("MacVM-update-"),
-                  directory.deletingLastPathComponent().resolvingSymlinksInPath() == FileManager.default.temporaryDirectory.resolvingSymlinksInPath() else { return }
-            try? Data(String(ProcessInfo.processInfo.processIdentifier).utf8).write(to: marker, options: .atomic)
-        }
+        guard let index = args.firstIndex(of: "--macvm-update-confirm"), args.indices.contains(index + 1),
+              let nonce = Self.updateID(args[index + 1]),
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else { return }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("MacVM-update-" + nonce.uuidString)
+        let fields = [nonce.uuidString, version, Bundle.main.bundleURL.resolvingSymlinksInPath().path, String(getpid())]
+        let receipt = Data((fields.joined(separator: "\n") + "\n").utf8)
+        try? receipt.write(to: directory.appendingPathComponent("started"), options: .withoutOverwriting)
     }
 }
 
